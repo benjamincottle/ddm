@@ -1,9 +1,7 @@
-#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <assert.h>
 #include <ddcutil_c_api.h>
 #include <ddcutil_status_codes.h>
 
@@ -24,8 +22,9 @@ int m_change = 0;
 /******************************************************************************
 function:	get_value
 parameter: DDCA_Display_Handle dh, DDCA_Vcp_Feature_Code m_feature
+return: the value, or -1 if it could not be read
 ******************************************************************************/
-uint16_t get_value(DDCA_Display_Handle dh, DDCA_Vcp_Feature_Code m_feature)
+int get_value(DDCA_Display_Handle dh, DDCA_Vcp_Feature_Code m_feature)
 {
    DDCA_Status ddcrc0;
    DDCA_Non_Table_Vcp_Value valrec;
@@ -67,7 +66,11 @@ parameter: int *argc, char ***argv
 ******************************************************************************/
 static char *shift_args(int *argc, char ***argv)
 {
-   assert(*argc > 0);
+   if (*argc <= 0)
+   {
+      fprintf(stderr, "ERROR: missing argument, see help\n");
+      exit(1);
+   }
    char *result = **argv;
    *argc -= 1;
    *argv += 1;
@@ -230,6 +233,11 @@ int main(int argc, char **argv)
          {
             m_change = -1;
          }
+         else if (*end != '\0')
+         {
+            fprintf(stderr, "ERROR: invalid value `%s`, see %s help\n", value, program);
+            return 1;
+         }
 
          if ((lnum < 0) || (lnum > 100))
          {
@@ -240,15 +248,15 @@ int main(int argc, char **argv)
       }
    }
 
-   DDCA_Status ok = 0;
    DDCA_Status rc;
+   int failed = 0; // set if anything goes wrong on any display
    DDCA_Display_Ref dref;
    DDCA_Display_Handle dh = NULL;
    DDCA_Display_Info_List *dlist = NULL;
    ddca_get_display_info_list2(
        false, // don't include invalid displays
        &dlist);
-   if (dlist->ct == 0)
+   if (!dlist || dlist->ct == 0)
    {
       fprintf(stderr, "ERROR: No valid display detected\n");
       return 1;
@@ -273,6 +281,12 @@ int main(int argc, char **argv)
 
    if (!(m_target == ALL_TARGETS))
    {
+      if (m_target > dlist->ct)
+      {
+         fprintf(stderr, "ERROR: no display `%d`, see %s list\n", m_target, program);
+         ddca_free_display_info_list(dlist);
+         return 1;
+      }
       lb = m_target - 1;
       ub = m_target;
    }
@@ -285,42 +299,30 @@ int main(int argc, char **argv)
       if (rc != 0)
       {
          fprintf(stderr, "ERROR: unable to open display `%d`, verify target with %s list\n", ndx + 1, program);
+         failed = 1;
          continue;
       }
-      if (m_action == GET)
+      int cur_val = 0;
+      if (m_action == GET || m_change)
       {
-         uint16_t cur_val = get_value(dh, m_feature);
-         if (!(cur_val < 0))
-         {
-            fprintf(stdout, "%d\n", cur_val);
-         }
+         cur_val = get_value(dh, m_feature);
       }
-      else if (m_action == SET)
+      if (cur_val < 0)
       {
-         if (!m_change)
+         failed = 1; // unknown, so there is nothing to print or to change it from
+      }
+      else if (m_action == GET)
+      {
+         fprintf(stdout, "%d\n", cur_val);
+      }
+      else
+      {
+         // `+` and `-` are relative to this display's own value
+         int new_val = m_change ? cur_val + m_change * m_value : m_value;
+         new_val = new_val < 0 ? 0 : new_val > 100 ? 100 : new_val;
+         if (set_value(dh, m_feature, new_val) != 0)
          {
-            ok = set_value(dh, m_feature, m_value);
-         }
-         else
-         {
-            uint16_t cur_val = get_value(dh, m_feature);
-            if (!(cur_val < 0))
-            {
-               int testval = (int)cur_val + (m_change * m_value);
-               if (testval < 0)
-               {
-                  m_value = 0;
-               }
-               else if (testval > 100)
-               {
-                  m_value = 100;
-               }
-               else
-               {
-                  m_value = testval;
-               }
-               ok = set_value(dh, m_feature, m_value);
-            }
+            failed = 1;
          }
       }
 
@@ -328,9 +330,10 @@ int main(int argc, char **argv)
       if (rc != 0)
       {
          fprintf(stderr, "ERROR: unable to close display `%d`\n", ndx + 1);
+         failed = 1;
       }
       dh = NULL;
    }
    ddca_free_display_info_list(dlist);
-   return (rc || ok);
+   return failed;
 }
